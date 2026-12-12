@@ -1,13 +1,17 @@
-"""Read-only repository tools constrained to a single repository root."""
+"""Repository tools constrained to a single root, including approval-ready edits."""
 
+import difflib
 import os
 import subprocess
+import sys
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TypeAlias
+
+ToolResult: TypeAlias = str | dict[str, str]
 
 
 class RepoSandbox:
-    """Expose read-only repository operations without leaving ``repo_root``."""
+    """Expose repository operations without allowing paths outside ``repo_root``."""
 
     _IGNORED_DIRECTORIES = {".git", "node_modules", "__pycache__", ".venv", "venv"}
     _OUTPUT_LIMIT = 4_000
@@ -69,7 +73,7 @@ class RepoSandbox:
         return (result.stdout + result.stderr)[: self._OUTPUT_LIMIT]
 
     def run_pytest(self, target: str = "") -> str:
-        command = ["pytest"]
+        command = [sys.executable, "-m", "pytest"]
         if target:
             command.append(str(self._safe_path(target)))
 
@@ -84,11 +88,51 @@ class RepoSandbox:
         )
         return (result.stdout + result.stderr)[: self._OUTPUT_LIMIT]
 
+    def propose_edit(self, path: str, old_text: str, new_text: str) -> ToolResult:
+        """Create a diff proposal without changing the repository file."""
+        file_path = self._safe_path(path)
+        if not file_path.is_file():
+            return f"Edit proposal error: not a file: {path}"
 
-TOOL_REGISTRY: dict[str, Callable[..., str]] = {
+        original_content = file_path.read_text(encoding="utf-8")
+        match_count = original_content.count(old_text)
+        if not old_text or match_count == 0:
+            return f"Edit proposal error: old_text was not found in {path}."
+        if match_count > 1:
+            return (
+                f"Edit proposal error: old_text occurs {match_count} times in "
+                f"{path}; provide a more specific snippet."
+            )
+
+        updated_content = original_content.replace(old_text, new_text, 1)
+        diff = "".join(
+            difflib.unified_diff(
+                original_content.splitlines(keepends=True),
+                updated_content.splitlines(keepends=True),
+                fromfile=f"a/{path}",
+                tofile=f"b/{path}",
+            )
+        )
+        return {
+            "path": path,
+            "diff": diff,
+            "updated_content": updated_content,
+        }
+
+    def apply_edit(self, path: str, updated_content: str) -> str:
+        """Write approved content to an existing file inside the repository."""
+        file_path = self._safe_path(path)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"Not a file: {path}")
+        file_path.write_text(updated_content, encoding="utf-8")
+        return f"Applied edit to {path}."
+
+
+TOOL_REGISTRY: dict[str, Callable[..., ToolResult]] = {
     "list_files": RepoSandbox.list_files,
     "read_file": RepoSandbox.read_file,
     "git_diff": RepoSandbox.git_diff,
     "run_pytest": RepoSandbox.run_pytest,
+    "propose_edit": RepoSandbox.propose_edit,
 }
 

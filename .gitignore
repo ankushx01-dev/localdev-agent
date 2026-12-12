@@ -5,6 +5,9 @@ __pycache__/
 # Test artifacts
 .pytest_cache/
 .coverage
+.localdev_traces.db
+.localdev_traces.db-shm
+.localdev_traces.db-wal
 
 # Virtual environments
 .venv/

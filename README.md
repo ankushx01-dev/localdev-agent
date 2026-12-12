@@ -1,6 +1,6 @@
-# localdev-agent — Phase 1
+# localdev-agent — Phase 2
 
-localdev-agent is a local, read-only Python coding assistant that uses Ollama. Phase 1 can list repository files, read file slices, inspect `git diff`, and run pytest. It does not edit files or send repository data to a hosted model service.
+localdev-agent is a local Python coding assistant that uses Ollama. Phase 2 adds a multi-step agent loop, approval-gated edit proposals, and local SQLite run traces. It still includes the Phase 1 repository-reading tools.
 
 ## Requirements
 
@@ -37,7 +37,21 @@ The Ollama endpoint defaults to `http://localhost:11434`. From this directory, r
 python -m pytest
 ```
 
-## Phase 1 safety
+## Phase 2 usage
 
-Repository paths are resolved and constrained to the selected root. The available tools are read-only; `run_pytest` invokes pytest locally and `git_diff` reads the working-tree diff. No file-editing tools, web service, or web UI are included.
+```powershell
+python -m agent.cli --repo C:\path\to\repository --max-steps 6 "Fix the typo in README.md"
+```
+
+When the agent proposes a change, the CLI displays a unified diff and asks `Apply this edit? [y/N]:`. Only a `y` response applies the proposed file content. Rejecting the proposal leaves the target file untouched. After an approved edit, the model is instructed to run pytest before its final answer.
+
+Run traces are saved to `.localdev_traces.db` in the selected repository. View the five most recent runs with:
+
+```powershell
+python -m agent.cli --repo C:\path\to\repository --show-traces
+```
+
+## Safety notes
+
+Repository paths are resolved and constrained to the selected root. There is no general shell tool; the retained command tools run fixed `git diff` and `pytest` commands. Pytest can execute repository code. The edit tool only proposes a diff; the CLI calls the file-writing method after explicit approval.
 
