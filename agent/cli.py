@@ -1,20 +1,13 @@
-"""Command-line entry point for localdev-agent Phase 2."""
+"""Command-line entry point for localdev-agent."""
 
 import argparse
-import json
 import sqlite3
-import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Sequence
 
-import httpx
-from pydantic import ValidationError
-
-from agent.llm import InvalidAgentResponseError, OllamaClient, SYSTEM_PROMPT
-from agent.schemas import EditProposal, FinalAnswerAction, StepTrace, ToolCallAction
-from agent.tools import TOOL_REGISTRY, RepoSandbox
+from agent.engine import AgentSession
+from agent.llm import OllamaClient
 from agent.trace import DEFAULT_TRACE_DB, TraceLogger, format_recent_runs
 
 DEFAULT_MAX_STEPS = 6
@@ -46,10 +39,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _trace_args(action: ToolCallAction) -> dict[str, object]:
-    return action.args
-
-
 def run(
     question: str,
     repo: Path,
@@ -57,182 +46,43 @@ def run(
     max_steps: int = DEFAULT_MAX_STEPS,
     trace_db_path: Path | None = None,
 ) -> int:
-    if max_steps < 1:
-        raise ValueError("max_steps must be at least 1")
-    sandbox = RepoSandbox(repo)
-    client = OllamaClient(model=model)
-    logger = TraceLogger(trace_db_path or sandbox.repo_root / DEFAULT_TRACE_DB)
-    run_id = logger.start_run(str(sandbox.repo_root), client.model, question)
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": question},
-    ]
-
-    step_count = 0
-    retry_count = 0
-    total_latency_ms = 0.0
-    token_rates: list[float] = []
-    run_status = "error"
+    session = AgentSession(
+        question=question,
+        repo=repo,
+        model=model,
+        max_steps=max_steps,
+        trace_db_path=trace_db_path,
+        client=OllamaClient(model=model),
+    )
     exit_code = 1
-
-    try:
-        for step_num in range(1, max_steps + 1):
-            request_started = time.perf_counter()
+    for event in session.events():
+        event_type = event["type"]
+        if event_type == "tool_call":
+            print(f"[Tool] {event['tool']}({event['args']})", flush=True)
+        elif event_type == "approval_required":
+            print("\nProposed edit:\n")
+            print(event["diff"] or "(No textual changes proposed.)")
             try:
-                action, retries, latency_ms, tokens_per_sec = client.next_action(messages)
-            except (httpx.HTTPError, ValueError, RuntimeError) as exc:
-                latency_ms = (time.perf_counter() - request_started) * 1_000
-                failed_retries = (
-                    exc.retries if isinstance(exc, InvalidAgentResponseError) else 0
-                )
-                retry_count += failed_retries
-                step_count = step_num
-                total_latency_ms += latency_ms
-                logger.log_step(
-                    run_id,
-                    StepTrace(
-                        step_num=step_num,
-                        action="error",
-                        tool="llm",
-                        args={},
-                        status="error",
-                        retries=failed_retries,
-                        latency_ms=latency_ms,
-                        result_preview=str(exc),
-                    ),
-                )
-                raise
-
-            step_count = step_num
-            retry_count += retries
-            total_latency_ms += latency_ms
-            if tokens_per_sec > 0:
-                token_rates.append(tokens_per_sec)
-
-            if isinstance(action, FinalAnswerAction):
-                logger.log_step(
-                    run_id,
-                    StepTrace(
-                        step_num=step_num,
-                        action="final",
-                        tool="final",
-                        args={},
-                        status="success",
-                        retries=retries,
-                        latency_ms=latency_ms,
-                        tokens_per_sec=tokens_per_sec,
-                        result_preview=action.answer,
-                    ),
-                )
-                print(action.answer)
-                run_status = "completed"
-                exit_code = 0
-                break
-
-            if not isinstance(action, ToolCallAction):
-                raise TypeError(f"Unexpected agent action: {type(action).__name__}")
-
-            print(f"[Tool] {action.tool}({action.args})", flush=True)
-            approved: bool | None = None
-            step_status = "success"
-            result_preview = ""
-
-            if action.tool == "propose_edit":
-                try:
-                    proposal = EditProposal.model_validate(action.args, strict=True)
-                    proposal_result = sandbox.propose_edit(
-                        proposal.path, proposal.old_text, proposal.new_text
-                    )
-                    if isinstance(proposal_result, str):
-                        output = proposal_result
-                        step_status = "error"
-                    else:
-                        diff = proposal_result["diff"]
-                        print("\nProposed edit:\n")
-                        print(diff or "(No textual changes proposed.)")
-                        try:
-                            answer = input("Apply this edit? [y/N]: ")
-                        except EOFError:
-                            answer = ""
-
-                        if answer.strip().lower() == "y":
-                            approved = True
-                            try:
-                                sandbox.apply_edit(
-                                    proposal_result["path"],
-                                    proposal_result["updated_content"],
-                                )
-                                output = "Edit applied successfully. Run pytest to verify."
-                                step_status = "approved"
-                            except (OSError, ValueError) as exc:
-                                output = f"Tool error: {exc}"
-                                step_status = "error"
-                        else:
-                            approved = False
-                            output = (
-                                "User rejected this edit. Do not retry the same change; "
-                                "ask or explain instead."
-                            )
-                            step_status = "rejected"
-                        result_preview = diff
-                except (ValidationError, OSError, ValueError, TypeError) as exc:
-                    output = f"Tool error: {exc}"
-                    step_status = "error"
-            else:
-                try:
-                    tool_result = TOOL_REGISTRY[action.tool](sandbox, **action.args)
-                    output = (
-                        json.dumps(tool_result, ensure_ascii=False)
-                        if isinstance(tool_result, dict)
-                        else tool_result
-                    )
-                    if output.startswith(("Tool error:", "Edit proposal error:")):
-                        step_status = "error"
-                except (
-                    OSError,
-                    ValueError,
-                    TypeError,
-                    subprocess.SubprocessError,
-                ) as exc:
-                    output = f"Tool error: {exc}"
-                    step_status = "error"
-
-            if not result_preview:
-                result_preview = output
-            logger.log_step(
-                run_id,
-                StepTrace(
-                    step_num=step_num,
-                    action="call_tool",
-                    tool=action.tool,
-                    args=_trace_args(action),
-                    status=step_status,
-                    retries=retries,
-                    latency_ms=latency_ms,
-                    tokens_per_sec=tokens_per_sec,
-                    approved=approved,
-                    result_preview=result_preview,
-                ),
-            )
-            messages.append({"role": "user", "content": f"Tool result:\n{output}"})
-        else:
-            run_status = "max_steps"
+                answer = input("Apply this edit? [y/N]: ")
+            except EOFError:
+                answer = ""
+            if not session.approve(answer.strip().lower() == "y"):
+                print("No edit is currently waiting for approval.", file=sys.stderr)
+        elif event_type == "final_answer":
+            print(event["answer"])
+            exit_code = 0
+        elif event_type == "error":
+            print(f"localdev-agent error: {event['message']}", file=sys.stderr)
+        elif event_type == "run_finished":
             print(
-                f"Agent stopped after {max_steps} steps without a final answer.",
-                file=sys.stderr,
+                f"Steps: {event['steps']} | Retries: {event['retries']} | "
+                f"Avg tok/s: {event['avg_tokens_per_sec']:.1f} | Trace saved"
+                if event["avg_tokens_per_sec"]
+                else f"Steps: {event['steps']} | Retries: {event['retries']} | "
+                "Avg tok/s: n/a | Trace saved"
             )
-    finally:
-        logger.finish_run(run_id, run_status, step_count, total_latency_ms)
-        average_rate = (
-            f"{sum(token_rates) / len(token_rates):.1f}"
-            if token_rates
-            else "n/a"
-        )
-        print(
-            f"Steps: {step_count} | Retries: {retry_count} | "
-            f"Avg tok/s: {average_rate} | Trace saved"
-        )
-
+            if event["status"] != "completed":
+                exit_code = 1
     return exit_code
 
 
@@ -240,15 +90,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        sandbox = RepoSandbox(args.repo)
+        repo = args.repo.resolve()
+        if not repo.is_dir():
+            raise NotADirectoryError(f"Repository root is not a directory: {repo}")
         if args.show_traces:
-            trace_logger = TraceLogger(sandbox.repo_root / DEFAULT_TRACE_DB)
-            print(format_recent_runs(trace_logger.get_recent_runs(limit=5)))
+            logger = TraceLogger(repo / DEFAULT_TRACE_DB)
+            print(format_recent_runs(logger.get_recent_runs(limit=5)))
             return 0
         if not args.question:
             parser.error("question is required unless --show-traces is used")
-        return run(args.question, args.repo, args.model, args.max_steps)
-    except (httpx.HTTPError, OSError, ValueError, sqlite3.Error) as exc:
+        return run(args.question, repo, args.model, args.max_steps)
+    except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"localdev-agent error: {exc}", file=sys.stderr)
         return 1
 

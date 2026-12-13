@@ -1,0 +1,129 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --canvas: #101210;
+  --panel: #151815;
+  --panel-raised: #1b201b;
+  --line: #2a302a;
+  --muted: #8e988d;
+  --text: #e8eee6;
+  --green: #8ee6a3;
+  --red: #f28a86;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(ellipse at 18% -16%, rgb(77 118 79 / 12%), transparent 35rem),
+    var(--canvas);
+  color: var(--text);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: #537f5f;
+  color: white;
+}
+
+.scrollbar-thin {
+  scrollbar-color: #394139 transparent;
+  scrollbar-width: thin;
+}
+
+.diff-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-line.added {
+  background: rgb(78 153 94 / 16%);
+  color: #a7efb5;
+}
+
+.diff-line.removed {
+  background: rgb(190 76 72 / 16%);
+  color: #ffaaa4;
+}
+
+.diff-line.meta {
+  color: #99a59a;
+}
+
+.markdown-answer > * + * {
+  margin-top: 0.8rem;
+}
+
+.markdown-answer h1,
+.markdown-answer h2,
+.markdown-answer h3 {
+  color: #f0f4ee;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.markdown-answer ul,
+.markdown-answer ol {
+  padding-left: 1.35rem;
+}
+
+.markdown-answer ul {
+  list-style: disc;
+}
+
+.markdown-answer ol {
+  list-style: decimal;
+}
+
+.markdown-answer a {
+  color: #a7e9ae;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.markdown-answer :not(pre) > code {
+  border: 1px solid #354035;
+  border-radius: 0.3rem;
+  background: #101310;
+  padding: 0.1rem 0.35rem;
+  font-family: Consolas, monospace;
+  font-size: 0.85em;
+}
+
+.markdown-answer pre {
+  overflow: auto;
+  border: 1px solid #303830;
+  border-radius: 0.5rem;
+  background: #101310;
+  padding: 0.85rem;
+  font-family: Consolas, monospace;
+  font-size: 0.8rem;
+}
+
+.markdown-answer blockquote {
+  border-left: 2px solid #63846a;
+  padding-left: 0.8rem;
+  color: #a6b0a4;
+}
