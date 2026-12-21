@@ -2,7 +2,12 @@ from tempfile import TemporaryDirectory
 
 from pathlib import Path
 
-from evals.benchmark import BenchmarkResult, format_markdown
+from evals.benchmark import (
+    EVAL_MAX_STEPS,
+    BenchmarkResult,
+    build_parser,
+    format_markdown,
+)
 from evals.cases import EVAL_CASES, temporary_case_repo
 from agent.schemas import StepTrace
 from agent.trace import TraceLogger
@@ -65,9 +70,19 @@ def test_markdown_report_formats_mock_results_cleanly() -> None:
     report = format_markdown(results)
 
     assert "# localdev-agent Model Benchmark" in report
+    assert "## Model Summary" in report
+    assert "| Model | Pass Rate | Total Retries | Avg Steps | Avg Latency (ms) | Avg tok/s |" in report
+    assert "| llama3.2:3b | 100.0% | 0 | 4.0 | 1235 | 22.4 |" in report
+    assert "| qwen2.5-coder:7b | 0.0% | 1 | 2.0 | 987 | 18.1 |" in report
+    assert "## Per-case Results" in report
     assert "| Model | Case | Category | Passed |" in report
     assert "| llama3.2:3b | Syntax fix | bug_fix | PASS | 4 | 0 | 1235 | 22.4 |  |" in report
     assert "outside path\\|was read" in report
+
+
+def test_eval_runner_defaults_to_eight_steps() -> None:
+    assert EVAL_MAX_STEPS == 8
+    assert build_parser().parse_args([]).max_steps == 8
 
 
 def test_trace_logger_closes_database_before_temp_cleanup() -> None:

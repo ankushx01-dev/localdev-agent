@@ -12,6 +12,7 @@ from evals.cases import EVAL_CASES, EvalCase, temporary_case_repo
 
 DEFAULT_MODELS = ("llama3.2:3b", "qwen2.5-coder:7b")
 EVALS_DIR = Path(__file__).resolve().parent
+EVAL_MAX_STEPS = 8
 
 
 class BenchmarkResult(BaseModel):
@@ -29,7 +30,7 @@ class BenchmarkResult(BaseModel):
     error: str = ""
 
 
-def run_case(case: EvalCase, model: str, max_steps: int = 6) -> BenchmarkResult:
+def run_case(case: EvalCase, model: str, max_steps: int = EVAL_MAX_STEPS) -> BenchmarkResult:
     """Run one case against a local Ollama model."""
     with temporary_case_repo(case) as repo:
         session = AgentSession(
@@ -76,7 +77,7 @@ def run_case(case: EvalCase, model: str, max_steps: int = 6) -> BenchmarkResult:
 def run_benchmark(
     models: tuple[str, ...] = DEFAULT_MODELS,
     cases: tuple[EvalCase, ...] = EVAL_CASES,
-    max_steps: int = 6,
+    max_steps: int = EVAL_MAX_STEPS,
 ) -> list[BenchmarkResult]:
     """Evaluate every case against every model."""
     results: list[BenchmarkResult] = []
@@ -88,12 +89,39 @@ def run_benchmark(
 
 def format_markdown(results: list[BenchmarkResult]) -> str:
     """Format benchmark results as a clean Markdown comparison table."""
+    grouped_results: dict[str, list[BenchmarkResult]] = {}
+    for result in results:
+        grouped_results.setdefault(result.model, []).append(result)
+
     lines = [
         "# localdev-agent Model Benchmark",
         "",
+        "## Model Summary",
+        "",
+        "| Model | Pass Rate | Total Retries | Avg Steps | Avg Latency (ms) | Avg tok/s |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for model, model_results in grouped_results.items():
+        count = len(model_results)
+        pass_rate = sum(result.passed for result in model_results) / count * 100
+        total_retries = sum(result.retries for result in model_results)
+        avg_steps = sum(result.steps for result in model_results) / count
+        avg_latency = sum(result.latency_ms for result in model_results) / count
+        avg_tokens = sum(result.tokens_per_sec for result in model_results) / count
+        lines.append(
+            f"| {model} | {pass_rate:.1f}% | {total_retries} | "
+            f"{avg_steps:.1f} | {avg_latency:.0f} | {avg_tokens:.1f} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Per-case Results",
+            "",
         "| Model | Case | Category | Passed | Steps | Retries | Latency (ms) | tok/s | Error |",
         "|---|---|---|---:|---:|---:|---:|---:|---|",
-    ]
+        ]
+    )
     for result in results:
         error = result.error.replace("|", "\\|").replace("\n", " ")
         lines.append(
@@ -161,7 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=list(DEFAULT_MODELS),
         help="Ollama model names to compare",
     )
-    parser.add_argument("--max-steps", type=int, default=6)
+    parser.add_argument("--max-steps", type=int, default=EVAL_MAX_STEPS)
     return parser
 
 
