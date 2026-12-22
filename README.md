@@ -135,7 +135,11 @@ The command prints a terminal table and writes:
 
 ### 3B vs 7B Benchmark Table
 
-Run the benchmark locally to populate this section.
+The following output compares `llama3.2:3b` and `qwen2.5-coder:7b` across the five local evaluation cases:
+
+![3B vs 7B local model comparison](./img/img1.png)
+
+*Live benchmark output from the local Ollama evaluation runner.*
 
 <!-- BENCHMARK_RESULTS_START -->
 | Model | Case | Passed | Steps | Retries | Latency (ms) | tok/s |
