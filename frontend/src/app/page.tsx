@@ -1,226 +1,314 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApprovalCard } from "../components/ApprovalCard";
+import { ChatPanel } from "../components/ChatPanel";
+import { HistoryPanel } from "../components/HistoryPanel";
+import {
+  IconActivity,
+  IconBrand,
+  IconClock,
+  IconFolder,
+  IconTerminal,
+} from "../components/Icons";
+import { TraceStepCard } from "../components/TraceStepCard";
+import {
+  API_BASE,
+  formatDuration,
+  PRESET_MODELS,
+  type AgentEvent,
+  type ChatMessage,
+  type EditProposal,
+  type RecentRun,
+  type RunMetrics,
+  type TraceEntry,
+} from "../lib/types";
 
-const API_BASE = "http://localhost:8000";
+type RightTab = "trace" | "history";
 
-type ChatMessage = {
-  role: "user" | "assistant";
-  content: string;
-};
-
-type TraceEntry = {
-  step_num: number;
-  tool: string;
-  args: Record<string, unknown>;
-  status: string;
-  output?: string;
-  latency_ms: number;
-  tokens_per_sec: number;
-  approved?: boolean | null;
-};
-
-type EditProposal = {
-  step_num: number;
-  path: string;
-  diff: string;
-  reason: string;
-};
-
-type RecentRun = {
-  id: number;
-  question: string;
-  status: string;
-  model: string;
-  created_at: string;
-  total_steps: number;
-};
-
-type AgentEvent = Record<string, unknown> & { type: string };
-
-function formatArgs(args: Record<string, unknown>) {
-  return JSON.stringify(args, null, 2);
-}
-
-function DiffView({ diff }: { diff: string }) {
-  return (
-    <pre className="scrollbar-thin max-h-[360px] overflow-auto rounded-lg border border-[#303830] bg-[#101310] py-3 text-xs leading-6">
-      {diff.split("\n").map((line, index) => {
-        const kind = line.startsWith("+")
-          ? "added"
-          : line.startsWith("-")
-            ? "removed"
-            : line.startsWith("@@") || line.startsWith("---") || line.startsWith("+++")
-              ? "meta"
-              : "";
-        return (
-          <div className={`diff-line px-4 ${kind}`} key={`${index}-${line}`}>
-            {line || " "}
-          </div>
-        );
-      })}
-    </pre>
-  );
+function makeId(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export default function Home() {
   const [repoPath, setRepoPath] = useState(".");
-  const [model, setModel] = useState("qwen2.5-coder:7b");
+  const [model, setModel] = useState<string>(PRESET_MODELS[0]);
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [maxSteps, setMaxSteps] = useState(6);
   const [connected, setConnected] = useState(false);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [trace, setTrace] = useState<TraceEntry[]>([]);
   const [proposal, setProposal] = useState<EditProposal | null>(null);
-  const [status, setStatus] = useState("Ready for a local task");
+  const [metrics, setMetrics] = useState<RunMetrics | null>(null);
+  const [status, setStatus] = useState("Ready");
   const [busy, setBusy] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
-  const [recentOpen, setRecentOpen] = useState(false);
-  const [recentRuns, setRecentRuns] = useState<RecentRun[]>([]);
-  const [recentError, setRecentError] = useState("");
   const [approvalBusy, setApprovalBusy] = useState(false);
+
+  const [rightTab, setRightTab] = useState<RightTab>("trace");
+  const [recentRuns, setRecentRuns] = useState<RecentRun[]>([]);
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentError, setRecentError] = useState("");
+
   const sourceRef = useRef<EventSource | null>(null);
+  const busyRef = useRef(false);
+  const thoughtsRef = useRef<Map<number, string>>(new Map());
   const traceEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    let active = true;
-    fetch(`${API_BASE}/health`)
-      .then((response) => response.ok)
-      .then((ok) => {
-        if (active) setConnected(ok);
-      })
-      .catch(() => {
-        if (active) setConnected(false);
-      });
-    const timer = window.setInterval(() => {
-      fetch(`${API_BASE}/health`)
-        .then((response) => response.ok)
-        .then((ok) => {
-          if (active) setConnected(ok);
-        })
-        .catch(() => {
-          if (active) setConnected(false);
-        });
-    }, 8000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      sourceRef.current?.close();
-    };
+    busyRef.current = busy;
+  }, [busy]);
+
+  const checkHealth = useCallback(async () => {
+    setCheckingHealth(true);
+    try {
+      const response = await fetch(`${API_BASE}/health`);
+      setConnected(response.ok);
+    } catch {
+      setConnected(false);
+    } finally {
+      setCheckingHealth(false);
+    }
   }, []);
 
   useEffect(() => {
-    traceEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [trace, proposal]);
+    void checkHealth();
+    const timer = window.setInterval(() => {
+      void checkHealth();
+    }, 8000);
+    return () => {
+      window.clearInterval(timer);
+      sourceRef.current?.close();
+    };
+  }, [checkHealth]);
+
+  useEffect(() => {
+    if (rightTab === "trace") {
+      traceEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [trace, proposal, rightTab]);
 
   const loadRecentRuns = useCallback(async () => {
+    setRecentLoading(true);
     setRecentError("");
     try {
-      const params = new URLSearchParams({ repo_path: repoPath });
+      const params = new URLSearchParams({ repo_path: repoPath.trim() || "." });
       const response = await fetch(`${API_BASE}/traces?${params.toString()}`);
       const data = (await response.json()) as { runs?: RecentRun[]; detail?: string };
       if (!response.ok) throw new Error(data.detail ?? "Could not load traces");
       setRecentRuns(data.runs ?? []);
     } catch (error) {
       setRecentError(error instanceof Error ? error.message : "Could not load traces");
+    } finally {
+      setRecentLoading(false);
     }
   }, [repoPath]);
 
-  const toggleRecentRuns = () => {
-    const opening = !recentOpen;
-    setRecentOpen(opening);
-    if (opening) void loadRecentRuns();
-  };
-
-  const handleEvent = useCallback((event: AgentEvent) => {
-    if (event.type === "thinking") {
-      setStatus(String(event.message ?? "Thinking…"));
-    } else if (event.type === "tool_call") {
-      const tool = String(event.tool);
-      setStatus(`Running ${tool}…`);
-      setTrace((current) => [
-        ...current,
-        {
-          step_num: Number(event.step_num),
-          tool,
-          args: (event.args as Record<string, unknown>) ?? {},
-          status: "running",
-          latency_ms: Number(event.latency_ms ?? 0),
-          tokens_per_sec: Number(event.tokens_per_sec ?? 0),
-        },
-      ]);
-    } else if (event.type === "tool_result") {
-      setTrace((current) =>
-        current.map((item) =>
-          item.step_num === Number(event.step_num)
-            ? {
-                ...item,
-                status: String(event.status),
-                output: String(event.output ?? ""),
-                approved: event.approved as boolean | null | undefined,
-                latency_ms: Number(event.latency_ms ?? item.latency_ms),
-                tokens_per_sec: Number(event.tokens_per_sec ?? item.tokens_per_sec),
-              }
-            : item,
-        ),
-      );
-      setStatus(String(event.status) === "rejected" ? "Edit rejected" : "Tool complete");
-    } else if (event.type === "approval_required") {
-      setProposal({
-        step_num: Number(event.step_num),
-        path: String(event.path),
-        diff: String(event.diff ?? ""),
-        reason: String(event.reason ?? ""),
-      });
-      setStatus("Waiting for your approval");
-    } else if (event.type === "final_answer") {
-      setMessages((current) => [
-        ...current,
-        { role: "assistant", content: String(event.answer ?? "") },
-      ]);
-      setStatus("Complete");
-    } else if (event.type === "error") {
-      setStatus(`Error: ${String(event.message ?? "Agent failed")}`);
-    } else if (event.type === "run_finished") {
-      setBusy(false);
-      setStatus(
-        event.status === "completed"
-          ? `Complete · ${String(event.steps)} steps`
-          : `Run ${String(event.status)}`,
-      );
-      sourceRef.current?.close();
-      sourceRef.current = null;
-      setRunId(null);
-      setProposal(null);
+  const selectTab = (tab: RightTab) => {
+    setRightTab(tab);
+    if (tab === "history") {
       void loadRecentRuns();
     }
-  }, [loadRecentRuns]);
+  };
+
+  const handleEvent = useCallback(
+    (event: AgentEvent) => {
+      if (event.type === "thinking") {
+        const stepNum = Number(event.step_num);
+        const msg = String(event.message ?? "Thinking…");
+        if (Number.isFinite(stepNum) && msg && msg !== "Requesting the next agent action") {
+          thoughtsRef.current.set(stepNum, msg);
+        }
+        setStatus(msg);
+      } else if (event.type === "tool_call") {
+        const stepNum = Number(event.step_num);
+        const tool = String(event.tool);
+        const thought = thoughtsRef.current.get(stepNum);
+        setStatus(`Running ${tool}…`);
+        setTrace((current) => [
+          ...current,
+          {
+            step_num: stepNum,
+            tool,
+            thought,
+            args: (event.args as Record<string, unknown>) ?? {},
+            status: "running",
+            retries: Number(event.retries ?? 0),
+            latency_ms: Number(event.latency_ms ?? 0),
+            tokens_per_sec: Number(event.tokens_per_sec ?? 0),
+          },
+        ]);
+      } else if (event.type === "approval_required") {
+        const stepNum = Number(event.step_num);
+        const path = String(event.path);
+        const diff = String(event.diff ?? "");
+        const reason = String(event.reason ?? "");
+        setProposal({ step_num: stepNum, path, diff, reason });
+        setTrace((current) =>
+          current.map((item) =>
+            item.step_num === stepNum
+              ? {
+                  ...item,
+                  status: "awaiting_approval",
+                  diff,
+                  edit_path: path,
+                  edit_reason: reason,
+                }
+              : item,
+          ),
+        );
+        setRightTab("trace");
+        setStatus("Waiting for your approval");
+      } else if (event.type === "tool_result") {
+        const stepNum = Number(event.step_num);
+        const stepStatus = String(event.status);
+        setTrace((current) =>
+          current.map((item) =>
+            item.step_num === stepNum
+              ? {
+                  ...item,
+                  status: stepStatus,
+                  output: String(event.output ?? ""),
+                  approved: event.approved as boolean | null | undefined,
+                  latency_ms: Number(event.latency_ms ?? item.latency_ms),
+                  tokens_per_sec: Number(event.tokens_per_sec ?? item.tokens_per_sec),
+                }
+              : item,
+          ),
+        );
+        setStatus(
+          stepStatus === "rejected"
+            ? "Edit rejected · file unchanged"
+            : stepStatus === "approved"
+              ? "Edit approved & applied"
+              : stepStatus === "error"
+                ? "Tool returned an error"
+                : "Tool complete",
+        );
+      } else if (event.type === "final_answer") {
+        setMessages((current) => [
+          ...current,
+          {
+            id: makeId(),
+            role: "assistant",
+            content: String(event.answer ?? ""),
+            timestamp: new Date().toISOString(),
+            steps: Number(event.step_num ?? 0) || undefined,
+            latency_ms: Number(event.latency_ms ?? 0) || undefined,
+            tokens_per_sec: Number(event.tokens_per_sec ?? 0) || undefined,
+          },
+        ]);
+        setStatus("Complete");
+      } else if (event.type === "error") {
+        const message = String(event.message ?? "Agent run failed");
+        setMessages((current) => [
+          ...current,
+          {
+            id: makeId(),
+            role: "notice",
+            tone: "error",
+            content: message,
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+        setStatus(`Error: ${message}`);
+      } else if (event.type === "run_finished") {
+        const runStatus = String(event.status ?? "completed");
+        const steps = Number(event.steps ?? 0);
+        const retries = Number(event.retries ?? 0);
+        const totalLatency = Number(event.total_latency_ms ?? 0);
+        const avgRate = Number(event.avg_tokens_per_sec ?? 0);
+
+        setMetrics({
+          status: runStatus,
+          steps,
+          retries,
+          total_latency_ms: totalLatency,
+          avg_tokens_per_sec: avgRate,
+        });
+
+        if (runStatus === "max_steps") {
+          setMessages((current) => [
+            ...current,
+            {
+              id: makeId(),
+              role: "notice",
+              tone: "warning",
+              content: `Reached the step limit (${steps} steps) before producing a final answer. Increase Max steps or narrow the prompt.`,
+              timestamp: new Date().toISOString(),
+            },
+          ]);
+        }
+
+        setBusy(false);
+        busyRef.current = false;
+        setStatus(
+          runStatus === "completed"
+            ? `Complete · ${steps} ${steps === 1 ? "step" : "steps"}`
+            : `Run finished · ${runStatus}`,
+        );
+        sourceRef.current?.close();
+        sourceRef.current = null;
+        setRunId(null);
+        setProposal(null);
+        void loadRecentRuns();
+      }
+    },
+    [loadRecentRuns],
+  );
 
   const startRun = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const prompt = question.trim();
+    const resolvedModel = model.trim() || PRESET_MODELS[0];
+    const resolvedRepo = repoPath.trim() || ".";
+    const clampedSteps = Math.max(1, Math.min(20, Number(maxSteps) || 6));
+
     if (!prompt || busy) return;
     sourceRef.current?.close();
+    thoughtsRef.current.clear();
+
     setBusy(true);
+    busyRef.current = true;
     setQuestion("");
     setTrace([]);
     setProposal(null);
-    setMessages((current) => [...current, { role: "user", content: prompt }]);
+    setMetrics(null);
+    setRightTab("trace");
+    setMessages((current) => [
+      ...current,
+      {
+        id: makeId(),
+        role: "user",
+        content: prompt,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
     setStatus("Starting local run…");
+
     try {
       const response = await fetch(`${API_BASE}/runs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo_path: repoPath, question: prompt, model, max_steps: 6 }),
+        body: JSON.stringify({
+          repo_path: resolvedRepo,
+          question: prompt,
+          model: resolvedModel,
+          max_steps: clampedSteps,
+        }),
       });
       const data = (await response.json()) as { run_id?: string; detail?: string };
       if (!response.ok || !data.run_id) {
         throw new Error(data.detail ?? "Could not start run");
       }
+
       setRunId(data.run_id);
       const source = new EventSource(`${API_BASE}/runs/${data.run_id}/stream`);
       sourceRef.current = source;
+
       source.onmessage = (message) => {
         try {
           handleEvent(JSON.parse(message.data) as AgentEvent);
@@ -228,15 +316,39 @@ export default function Home() {
           setStatus("Received an unreadable event from the local agent");
         }
       };
+
       source.onerror = () => {
-        if (source.readyState === EventSource.CLOSED && busy) {
-          setStatus("Stream disconnected");
+        if (source.readyState === EventSource.CLOSED && busyRef.current) {
           setBusy(false);
+          busyRef.current = false;
+          setStatus("Stream disconnected");
+          setMessages((current) => [
+            ...current,
+            {
+              id: makeId(),
+              role: "notice",
+              tone: "error",
+              content: "SSE stream disconnected before the run finished.",
+              timestamp: new Date().toISOString(),
+            },
+          ]);
         }
       };
     } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not start run";
       setBusy(false);
-      setStatus(error instanceof Error ? error.message : "Could not start run");
+      busyRef.current = false;
+      setStatus(message);
+      setMessages((current) => [
+        ...current,
+        {
+          id: makeId(),
+          role: "notice",
+          tone: "error",
+          content: message,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
     }
   };
 
@@ -251,285 +363,355 @@ export default function Home() {
       });
       const data = (await response.json()) as { detail?: string };
       if (!response.ok) throw new Error(data.detail ?? "Could not send decision");
-      setStatus(approved ? "Approved · applying edit" : "Rejected · file unchanged");
+      setStatus(approved ? "Approved · applying edit…" : "Rejected · file unchanged");
       setProposal(null);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Could not send decision");
+      const message = error instanceof Error ? error.message : "Could not send decision";
+      setStatus(message);
     } finally {
       setApprovalBusy(false);
     }
   };
 
+  const clearSession = () => {
+    if (busy) return;
+    thoughtsRef.current.clear();
+    setMessages([]);
+    setTrace([]);
+    setProposal(null);
+    setMetrics(null);
+    setStatus("Ready");
+  };
+
+  const liveSummary = useMemo(() => {
+    if (metrics) {
+      return {
+        steps: metrics.steps,
+        retries: metrics.retries,
+        latencyMs: metrics.total_latency_ms,
+        tokPerSec: metrics.avg_tokens_per_sec,
+      };
+    }
+    if (trace.length === 0) return null;
+    const retries = trace.reduce((sum, item) => sum + item.retries, 0);
+    const latencyMs = trace.reduce((sum, item) => sum + item.latency_ms, 0);
+    const rates = trace.map((item) => item.tokens_per_sec).filter((r) => r > 0);
+    const tokPerSec = rates.length > 0 ? rates.reduce((a, b) => a + b, 0) / rates.length : 0;
+    return {
+      steps: trace.length,
+      retries,
+      latencyMs,
+      tokPerSec,
+    };
+  }, [metrics, trace]);
+
   return (
-    <main className="min-h-screen">
-      <header className="flex min-h-[76px] flex-wrap items-center justify-between gap-4 border-b border-[#262c26] px-5 py-3 md:px-8">
-        <div className="flex items-center gap-3">
-          <div className="grid h-9 w-9 place-items-center rounded-lg border border-[#46694e] bg-[#1a2a1d] font-mono text-sm text-[#9be9a9]">
-            ld
+    <div className="flex min-h-screen flex-col lg:h-screen lg:overflow-hidden">
+      <header className="z-20 flex min-h-[56px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#202622] bg-[#0f1210]/95 px-4 py-2 backdrop-blur md:px-5">
+        <div className="flex items-center gap-2.5">
+          <div className="grid h-8 w-8 place-items-center rounded-lg border border-[#2d533a] bg-[#14251a] text-[#7ee7a3]">
+            <IconBrand className="h-4 w-4" />
           </div>
-          <div>
-            <div className="text-sm font-semibold tracking-wide">localdev-agent</div>
-            <div className="text-[11px] uppercase tracking-[0.18em] text-[#788278]">
-              Local coding workspace
-            </div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-[13.5px] font-semibold tracking-tight text-[#f0f4f1]">
+              localdev-agent
+            </span>
+            <span className="hidden rounded border border-[#252c27] bg-[#151916] px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.1em] text-[#7c8a80] sm:inline">
+              local
+            </span>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="sr-only" htmlFor="repo-path">Repository path</label>
-          <input
-            id="repo-path"
-            value={repoPath}
-            onChange={(event) => setRepoPath(event.target.value)}
-            className="h-9 w-[min(48vw,280px)] rounded-md border border-[#303830] bg-[#151915] px-3 font-mono text-xs text-[#dce4da] outline-none focus:border-[#63846a]"
-            placeholder="Repository path"
-            title="Repository path on this machine"
-          />
-          <label className="sr-only" htmlFor="model-select">Ollama model</label>
-          <select
-            id="model-select"
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-            className="h-9 rounded-md border border-[#303830] bg-[#151915] px-2 text-xs text-[#dce4da] outline-none focus:border-[#63846a]"
+          <div className="flex h-8 items-center gap-1.5 rounded-md border border-[#272f29] bg-[#141815] px-2.5 focus-within:border-[#4b7759]">
+            <IconFolder className="h-3.5 w-3.5 shrink-0 text-[#6e7b71]" />
+            <label className="sr-only" htmlFor="repo-path">
+              Repository path
+            </label>
+            <input
+              id="repo-path"
+              value={repoPath}
+              onChange={(event) => setRepoPath(event.target.value)}
+              className="w-[min(42vw,210px)] bg-transparent font-mono text-[11.5px] text-[#dfe7e1] outline-none placeholder:text-[#637066]"
+              placeholder="."
+              title="Local repository path (sandbox root)"
+            />
+          </div>
+
+          {customModelMode ? (
+            <div className="flex h-8 items-center gap-1 rounded-md border border-[#272f29] bg-[#141815] px-2 focus-within:border-[#4b7759]">
+              <label className="sr-only" htmlFor="custom-model">
+                Custom Ollama model
+              </label>
+              <input
+                id="custom-model"
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                className="w-36 bg-transparent font-mono text-[11.5px] text-[#dfe7e1] outline-none"
+                placeholder="model:tag"
+                autoFocus
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomModelMode(false);
+                  if (!PRESET_MODELS.includes(model as (typeof PRESET_MODELS)[number])) {
+                    setModel(PRESET_MODELS[0]);
+                  }
+                }}
+                className="text-[10px] text-[#7c8a80] hover:text-white"
+                title="Back to preset models"
+              >
+                Presets
+              </button>
+            </div>
+          ) : (
+            <>
+              <label className="sr-only" htmlFor="model-select">
+                Ollama model
+              </label>
+              <select
+                id="model-select"
+                value={model}
+                onChange={(event) => {
+                  if (event.target.value === "__custom__") {
+                    setCustomModelMode(true);
+                  } else {
+                    setModel(event.target.value);
+                  }
+                }}
+                className="h-8 rounded-md border border-[#272f29] bg-[#141815] px-2.5 font-mono text-[11.5px] text-[#dfe7e1] outline-none focus:border-[#4b7759]"
+              >
+                {PRESET_MODELS.map((preset) => (
+                  <option key={preset} value={preset}>
+                    {preset}
+                  </option>
+                ))}
+                <option value="__custom__">Custom model…</option>
+              </select>
+            </>
+          )}
+
+          <div
+            className="flex h-8 items-center gap-1.5 rounded-md border border-[#272f29] bg-[#141815] px-2"
+            title="Maximum ReAct steps per run"
           >
-            <option value="qwen2.5-coder:7b">qwen2.5-coder:7b</option>
-            <option value="llama3.2:3b">llama3.2:3b</option>
-          </select>
-          <span
-            className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-[11px] ${
-              connected
-                ? "border-[#35573b] bg-[#18251a] text-[#9be4a4]"
-                : "border-[#553b39] bg-[#241918] text-[#e29a91]"
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-[#8ee6a3]" : "bg-[#f28a86]"}`} />
-            {connected ? "API connected" : "API offline"}
-          </span>
+            <label htmlFor="max-steps" className="text-[10.5px] text-[#728075]">
+              Steps
+            </label>
+            <input
+              id="max-steps"
+              type="number"
+              min={1}
+              max={20}
+              value={maxSteps}
+              onChange={(event) =>
+                setMaxSteps(Math.max(1, Math.min(20, Number(event.target.value) || 6)))
+              }
+              className="w-10 bg-transparent text-center font-mono text-[11.5px] tabular-nums text-[#dfe7e1] outline-none"
+            />
+          </div>
+
           <button
             type="button"
-            onClick={toggleRecentRuns}
-            className={`h-9 rounded-md border px-3 text-xs transition ${
-              recentOpen
-                ? "border-[#63846a] bg-[#202b21] text-white"
-                : "border-[#303830] text-[#b8c2b6] hover:border-[#526252]"
+            onClick={() => void checkHealth()}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition ${
+              connected
+                ? "border-[#284c35] bg-[#122017] text-[#8be6ae] hover:bg-[#16291d]"
+                : "border-[#5a312d] bg-[#241615] text-[#f5a7a0] hover:bg-[#2d1b19]"
             }`}
+            title="Click to re-check FastAPI backend health"
           >
-            Recent traces
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                checkingHealth
+                  ? "animate-ping bg-[#f5c16c]"
+                  : connected
+                    ? "bg-[#6ee7a0]"
+                    : "bg-[#f38b82]"
+              }`}
+            />
+            {connected ? "API online" : "API offline"}
           </button>
         </div>
       </header>
 
-      <div className="grid min-h-[calc(100vh-76px)] grid-cols-1 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
-        <section className="flex min-h-[calc(100vh-76px)] flex-col border-b border-[#262c26] lg:border-b-0 lg:border-r">
-          <div className="flex items-center justify-between px-6 py-5 md:px-9">
-            <div>
-              <p className="text-[11px] uppercase tracking-[0.2em] text-[#7d897d]">Session</p>
-              <h1 className="mt-1 text-xl font-medium tracking-tight">What are we working on?</h1>
-            </div>
-            <div className="rounded border border-[#303830] px-2 py-1 font-mono text-[10px] text-[#929d91]">
-              PHASE 03
-            </div>
-          </div>
+      <main className="grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
+        <ChatPanel
+          messages={messages}
+          question={question}
+          setQuestion={setQuestion}
+          busy={busy}
+          connected={connected}
+          status={status}
+          model={model}
+          repoPath={repoPath}
+          runId={runId}
+          awaitingApproval={proposal !== null}
+          onSubmit={startRun}
+          onClear={clearSession}
+        />
 
-          <div className="scrollbar-thin flex-1 space-y-5 overflow-y-auto px-6 pb-5 md:px-9">
-            {messages.length === 0 && (
-              <div className="mt-10 max-w-md rounded-xl border border-dashed border-[#313931] bg-[#151815]/70 p-5">
-                <p className="text-sm text-[#cbd4c8]">A local-first coding loop.</p>
-                <p className="mt-2 text-xs leading-6 text-[#899488]">
-                  Ask about this repository. Tool activity streams live, and every proposed
-                  edit waits for your approval before it touches a file.
-                </p>
-              </div>
-            )}
-            {messages.map((message, index) => (
-              <article
-                key={`${message.role}-${index}`}
-                className={`max-w-[92%] rounded-xl border p-4 ${
-                  message.role === "user"
-                    ? "ml-auto border-[#354537] bg-[#1b241c]"
-                    : "border-[#2b322b] bg-[#151815]"
+        <section className="flex min-h-[560px] flex-col bg-[#101311] lg:h-full lg:min-h-0">
+          <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#202622] px-4">
+            <div className="flex items-center gap-1" role="tablist" aria-label="Observability panels">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === "trace"}
+                onClick={() => selectTab("trace")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                  rightTab === "trace"
+                    ? "bg-[#1a221d] text-[#eef4ef]"
+                    : "text-[#7d8b80] hover:text-[#c7d3c9]"
                 }`}
               >
-                <div className="mb-2 text-[10px] uppercase tracking-[0.17em] text-[#829080]">
-                  {message.role === "user" ? "You" : "localdev-agent"}
-                </div>
-                <div className="markdown-answer text-sm leading-6 text-[#e1e8df]">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                    {message.content}
-                  </ReactMarkdown>
-                </div>
-              </article>
-            ))}
-            {busy && (
-              <div className="flex items-center gap-2 text-xs text-[#a3b09f]">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#8ee6a3]" />
-                {status}
-              </div>
-            )}
+                <IconActivity className="h-3.5 w-3.5 text-[#7ee7a3]" />
+                Live trace
+                {trace.length > 0 && (
+                  <span className="rounded-full bg-[#242e27] px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-[#b8c7bb]">
+                    {trace.length}
+                  </span>
+                )}
+                {proposal && (
+                  <span
+                    className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#f5c16c]"
+                    title="Approval pending"
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === "history"}
+                onClick={() => selectTab("history")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                  rightTab === "history"
+                    ? "bg-[#1a221d] text-[#eef4ef]"
+                    : "text-[#7d8b80] hover:text-[#c7d3c9]"
+                }`}
+              >
+                <IconClock className="h-3.5 w-3.5" />
+                History
+                {recentRuns.length > 0 && (
+                  <span className="rounded-full bg-[#242e27] px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-[#b8c7bb]">
+                    {recentRuns.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.12em] text-[#647167] sm:inline">
+              {proposal ? "Diff gate open" : "SSE stream"}
+            </span>
           </div>
 
-          <form onSubmit={startRun} className="border-t border-[#262c26] p-5 md:p-8">
-            <label htmlFor="prompt" className="mb-2 block text-[11px] uppercase tracking-[0.16em] text-[#7d897d]">
-              Prompt
-            </label>
-            <div className="rounded-xl border border-[#343c34] bg-[#151915] p-2 focus-within:border-[#63846a]">
-              <textarea
-                id="prompt"
-                value={question}
-                onChange={(event) => setQuestion(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    event.currentTarget.form?.requestSubmit();
-                  }
-                }}
-                rows={3}
-                placeholder="Describe a task or ask about the codebase…"
-                className="w-full resize-none bg-transparent px-2 py-1 text-sm leading-6 text-[#e5ebe3] outline-none placeholder:text-[#697469]"
-              />
-              <div className="flex items-center justify-between border-t border-[#293029] px-2 pt-2">
-                <span className="text-[10px] text-[#737e73]">Enter to send · Shift + Enter for newline</span>
-                <button
-                  type="submit"
-                  disabled={busy || !question.trim() || !connected}
-                  className="rounded-md bg-[#a7e9ae] px-4 py-2 text-xs font-semibold text-[#142117] transition hover:bg-[#c1f2c5] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {busy ? "Running…" : "Run agent"}
-                </button>
-              </div>
-            </div>
-            <div className="mt-3 flex items-center gap-2 text-[10px] text-[#778277]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#7bbd86]" />
-              Local model · no hosted API
-              {runId && <span className="ml-auto font-mono">run {runId.slice(0, 8)}</span>}
-            </div>
-          </form>
-        </section>
-
-        <section className="relative flex min-h-[650px] flex-col bg-[#121512]/70 lg:min-h-0">
-          <div className="flex items-center justify-between border-b border-[#262c26] px-6 py-5 md:px-8">
-            <div>
-              <p className="text-[11px] uppercase tracking-[0.2em] text-[#7d897d]">Observability</p>
-              <h2 className="mt-1 text-base font-medium">Live tool trace</h2>
-            </div>
-            <span className="font-mono text-[10px] text-[#768176]">{trace.length} events</span>
-          </div>
-
-          {recentOpen ? (
-            <div className="scrollbar-thin flex-1 space-y-3 overflow-y-auto p-5 md:p-7">
-              <div className="mb-4 flex items-center justify-between">
-                <h3 className="text-sm font-medium">Recent runs</h3>
-                <button onClick={() => void loadRecentRuns()} className="text-xs text-[#9fe3a7] hover:text-white">
-                  Refresh
-                </button>
-              </div>
-              {recentError && <p className="text-xs text-[#f28a86]">{recentError}</p>}
-              {recentRuns.length === 0 && !recentError && (
-                <p className="text-xs text-[#879187]">No runs found for this repository.</p>
+          {rightTab === "trace" ? (
+            <>
+              {liveSummary && (
+                <div className="grid shrink-0 grid-cols-4 divide-x divide-[#202622] border-b border-[#202622] bg-[#121613]">
+                  <div className="px-3.5 py-2">
+                    <div className="text-[9.5px] uppercase tracking-[0.12em] text-[#6a786d]">
+                      Steps
+                    </div>
+                    <div className="mt-0.5 font-mono text-xs font-medium tabular-nums text-[#e5eee7]">
+                      {liveSummary.steps}
+                    </div>
+                  </div>
+                  <div className="px-3.5 py-2">
+                    <div className="text-[9.5px] uppercase tracking-[0.12em] text-[#6a786d]">
+                      Retries
+                    </div>
+                    <div
+                      className={`mt-0.5 font-mono text-xs font-medium tabular-nums ${
+                        liveSummary.retries > 0 ? "text-[#f5c879]" : "text-[#e5eee7]"
+                      }`}
+                    >
+                      {liveSummary.retries}
+                    </div>
+                  </div>
+                  <div className="px-3.5 py-2">
+                    <div className="text-[9.5px] uppercase tracking-[0.12em] text-[#6a786d]">
+                      Latency
+                    </div>
+                    <div className="mt-0.5 font-mono text-xs font-medium tabular-nums text-[#e5eee7]">
+                      {formatDuration(liveSummary.latencyMs)}
+                    </div>
+                  </div>
+                  <div className="px-3.5 py-2">
+                    <div className="text-[9.5px] uppercase tracking-[0.12em] text-[#6a786d]">
+                      Speed
+                    </div>
+                    <div className="mt-0.5 font-mono text-xs font-medium tabular-nums text-[#e5eee7]">
+                      {liveSummary.tokPerSec > 0
+                        ? `${liveSummary.tokPerSec.toFixed(1)} tok/s`
+                        : "—"}
+                    </div>
+                  </div>
+                </div>
               )}
-              {recentRuns.map((run) => (
-                <article key={run.id} className="rounded-lg border border-[#2b332b] bg-[#171b17] p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="truncate text-xs text-[#d9e1d7]">{run.question}</span>
-                    <span className="shrink-0 rounded border border-[#354637] px-2 py-1 text-[10px] text-[#a2d9a8]">
-                      {run.status}
-                    </span>
+
+              <div className="scrollbar-thin flex-1 space-y-2.5 overflow-y-auto p-4 md:p-5">
+                {trace.length === 0 && !proposal && (
+                  <div className="flex h-full min-h-[280px] flex-col items-center justify-center rounded-xl border border-dashed border-[#252d27] bg-[#121613]/50 px-6 text-center">
+                    <div className="mb-3 grid h-11 w-11 place-items-center rounded-xl border border-[#29322b] bg-[#161b18] text-[#7ee7a3]">
+                      <IconTerminal className="h-5 w-5" />
+                    </div>
+                    <p className="text-xs font-medium text-[#c5d1c8]">
+                      Real-time tool trace
+                    </p>
+                    <p className="mt-1.5 max-w-xs text-[11.5px] leading-5 text-[#6e7c71]">
+                      Each ReAct thought, sandboxed tool call, latency metric, and proposed diff
+                      approval gate streams here over SSE.
+                    </p>
                   </div>
-                  <div className="mt-3 flex gap-3 font-mono text-[10px] text-[#778277]">
-                    <span>{run.model}</span><span>{run.total_steps} steps</span>
-                    <span>{new Date(run.created_at).toLocaleString()}</span>
-                  </div>
-                </article>
-              ))}
-            </div>
+                )}
+
+                {trace.map((entry) => (
+                  <TraceStepCard key={`${entry.step_num}-${entry.tool}`} entry={entry} />
+                ))}
+
+                {proposal && (
+                  <ApprovalCard
+                    proposal={proposal}
+                    busy={approvalBusy}
+                    onDecide={(approved) => void decideApproval(approved)}
+                  />
+                )}
+                <div ref={traceEndRef} />
+              </div>
+            </>
           ) : (
-            <div className="scrollbar-thin flex-1 space-y-3 overflow-y-auto p-5 md:p-7">
-              {trace.length === 0 && !proposal && (
-                <div className="grid min-h-[300px] place-items-center text-center">
-                  <div>
-                    <div className="mx-auto mb-3 grid h-10 w-10 place-items-center rounded-full border border-[#303830] font-mono text-[#91a18f]">
-                      &gt;_
-                    </div>
-                    <p className="text-xs text-[#879187]">Tool calls and approval gates appear here.</p>
-                    <p className="mt-1 text-[10px] text-[#606b60]">Waiting for a run</p>
-                  </div>
-                </div>
-              )}
-              {trace.map((entry) => (
-                <article key={`${entry.step_num}-${entry.tool}`} className="rounded-lg border border-[#2c332c] bg-[#171b17]">
-                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono text-[10px] text-[#718071]">{String(entry.step_num).padStart(2, "0")}</span>
-                      <span className="rounded border border-[#3b493b] bg-[#202820] px-2 py-1 font-mono text-xs text-[#b6d5b6]">
-                        {entry.tool}
-                      </span>
-                      <span className="text-[10px] text-[#8b978a]">{entry.status}</span>
-                    </div>
-                    <div className="flex gap-3 font-mono text-[10px] text-[#7e8a7e]">
-                      <span>{entry.latency_ms.toFixed(0)} ms</span>
-                      <span>{entry.tokens_per_sec > 0 ? `${entry.tokens_per_sec.toFixed(1)} tok/s` : "— tok/s"}</span>
-                    </div>
-                  </div>
-                  <details className="border-t border-[#282f28]">
-                    <summary className="cursor-pointer px-4 py-2 text-[10px] text-[#8a9689] hover:text-[#d4ddd2]">
-                      Arguments and output
-                    </summary>
-                    <pre className="scrollbar-thin max-h-48 overflow-auto px-4 pb-4 font-mono text-[10px] leading-5 text-[#99a498]">
-                      {formatArgs(entry.args)}
-                      {entry.output ? `\n\n${entry.output}` : ""}
-                    </pre>
-                  </details>
-                </article>
-              ))}
-
-              {proposal && (
-                <article className="overflow-hidden rounded-xl border border-[#748c58] bg-[#191e16] shadow-[0_0_35px_rgba(114,147,81,0.10)]">
-                  <div className="flex items-start justify-between gap-4 border-b border-[#3a4730] px-5 py-4">
-                    <div>
-                      <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.17em] text-[#bfdf9e]">
-                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#c4ec77]" />
-                        Approval required
-                      </div>
-                      <h3 className="mt-2 font-mono text-sm text-[#e4ebdf]">{proposal.path}</h3>
-                      <p className="mt-1 text-xs leading-5 text-[#9ca995]">{proposal.reason}</p>
-                    </div>
-                    <span className="rounded border border-[#526043] px-2 py-1 font-mono text-[9px] text-[#b7ca9b]">
-                      DIFF GATE
-                    </span>
-                  </div>
-                  <div className="p-4">
-                    <DiffView diff={proposal.diff} />
-                    <div className="mt-4 flex flex-wrap justify-end gap-2">
-                      <button
-                        type="button"
-                        disabled={approvalBusy}
-                        onClick={() => void decideApproval(false)}
-                        className="rounded-md border border-[#77413f] bg-[#2a1b1a] px-4 py-2.5 text-xs font-medium text-[#ffaaa4] transition hover:bg-[#3a211f] disabled:opacity-50"
-                      >
-                        Reject
-                      </button>
-                      <button
-                        type="button"
-                        disabled={approvalBusy}
-                        onClick={() => void decideApproval(true)}
-                        className="rounded-md border border-[#54835d] bg-[#263b29] px-4 py-2.5 text-xs font-semibold text-[#baf2c1] transition hover:bg-[#314c35] disabled:opacity-50"
-                      >
-                        Approve &amp; Apply
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              )}
-              <div ref={traceEndRef} />
-            </div>
+            <HistoryPanel
+              runs={recentRuns}
+              loading={recentLoading}
+              error={recentError}
+              onRefresh={() => void loadRecentRuns()}
+            />
           )}
 
-          <footer className="flex items-center justify-between border-t border-[#262c26] px-6 py-3 text-[10px] text-[#6f7a6f] md:px-8">
-            <span>{status}</span>
-            <span className="font-mono">LOCAL TRACE · SSE</span>
+          <footer className="flex h-9 shrink-0 items-center justify-between gap-3 border-t border-[#202622] bg-[#0e110f] px-4 text-[10.5px] text-[#738076]">
+            <span className="flex min-w-0 items-center gap-2">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  proposal
+                    ? "animate-pulse bg-[#f5c16c]"
+                    : busy
+                      ? "animate-pulse bg-[#7ee7a3]"
+                      : connected
+                        ? "bg-[#4f8f63]"
+                        : "bg-[#f38b82]"
+                }`}
+              />
+              <span className="truncate">{status}</span>
+            </span>
+            <span className="shrink-0 font-mono text-[10px] text-[#5e6b61]">
+              SQLite · SSE · Sandboxed
+            </span>
           </footer>
         </section>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }

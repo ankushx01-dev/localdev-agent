@@ -4,14 +4,18 @@
 
 :root {
   color-scheme: dark;
-  --canvas: #101210;
-  --panel: #151815;
-  --panel-raised: #1b201b;
-  --line: #2a302a;
-  --muted: #8e988d;
-  --text: #e8eee6;
-  --green: #8ee6a3;
-  --red: #f28a86;
+  --canvas: #0d0f0e;
+  --panel: #121513;
+  --panel-raised: #171b18;
+  --panel-hover: #1e2420;
+  --line: #242a26;
+  --line-strong: #313a34;
+  --text: #eef2ef;
+  --text-secondary: #a7b2a9;
+  --muted: #707d73;
+  --accent: #7ee7a3;
+  --amber: #f5c16c;
+  --red: #f38b82;
 }
 
 * {
@@ -21,15 +25,24 @@
 html,
 body {
   min-height: 100%;
+  background: var(--canvas);
+  color: var(--text);
 }
 
 body {
   margin: 0;
   background:
-    radial-gradient(ellipse at 18% -16%, rgb(77 118 79 / 12%), transparent 35rem),
+    radial-gradient(ellipse 60rem 28rem at 15% -12%, rgb(62 128 84 / 9%), transparent 70%),
+    radial-gradient(ellipse 50rem 24rem at 88% -14%, rgb(62 104 92 / 6%), transparent 70%),
     var(--canvas);
-  color: var(--text);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family:
+    Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
 }
 
 button,
@@ -43,50 +56,104 @@ button {
   cursor: pointer;
 }
 
+button:disabled {
+  cursor: not-allowed;
+}
+
 ::selection {
-  background: #537f5f;
-  color: white;
+  background: rgb(110 231 160 / 26%);
+  color: #f4fbf6;
 }
 
 .scrollbar-thin {
-  scrollbar-color: #394139 transparent;
+  scrollbar-color: #2f3832 transparent;
   scrollbar-width: thin;
 }
 
-.diff-line {
-  white-space: pre-wrap;
+.scrollbar-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: #2b332e;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background: #3d4841;
+  background-clip: content-box;
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: 3.1rem 1.25rem minmax(0, 1fr);
+  align-items: start;
+}
+
+.diff-row.added {
+  background: rgb(46 160 67 / 13%);
+  color: #baf5c6;
+}
+
+.diff-row.removed {
+  background: rgb(248 81 73 / 13%);
+  color: #ffc1bc;
+}
+
+.diff-row.hunk {
+  background: rgb(88 166 255 / 9%);
+  color: #93c5fd;
+}
+
+.diff-row.meta {
+  background: rgb(255 255 255 / 3%);
+  color: #95a298;
+}
+
+.diff-row.context {
+  color: #cbd4cd;
+}
+
+.markdown-answer {
   overflow-wrap: anywhere;
 }
 
-.diff-line.added {
-  background: rgb(78 153 94 / 16%);
-  color: #a7efb5;
-}
-
-.diff-line.removed {
-  background: rgb(190 76 72 / 16%);
-  color: #ffaaa4;
-}
-
-.diff-line.meta {
-  color: #99a59a;
-}
-
 .markdown-answer > * + * {
-  margin-top: 0.8rem;
+  margin-top: 0.75rem;
 }
 
 .markdown-answer h1,
 .markdown-answer h2,
-.markdown-answer h3 {
-  color: #f0f4ee;
+.markdown-answer h3,
+.markdown-answer h4 {
+  color: #f4f7f4;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.markdown-answer h1 {
+  font-size: 1.05rem;
+}
+
+.markdown-answer h2 {
+  font-size: 0.96rem;
+}
+
+.markdown-answer h3 {
+  font-size: 0.9rem;
 }
 
 .markdown-answer ul,
 .markdown-answer ol {
-  padding-left: 1.35rem;
+  padding-left: 1.3rem;
 }
 
 .markdown-answer ul {
@@ -97,33 +164,80 @@ button {
   list-style: decimal;
 }
 
+.markdown-answer li + li {
+  margin-top: 0.25rem;
+}
+
 .markdown-answer a {
-  color: #a7e9ae;
+  color: #8eeab0;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 .markdown-answer :not(pre) > code {
-  border: 1px solid #354035;
+  border: 1px solid #2d3830;
   border-radius: 0.3rem;
-  background: #101310;
+  background: #0e1210;
   padding: 0.1rem 0.35rem;
-  font-family: Consolas, monospace;
-  font-size: 0.85em;
+  font-family:
+    "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace;
+  font-size: 0.84em;
+  color: #d8f0df;
 }
 
 .markdown-answer pre {
   overflow: auto;
-  border: 1px solid #303830;
-  border-radius: 0.5rem;
-  background: #101310;
-  padding: 0.85rem;
-  font-family: Consolas, monospace;
-  font-size: 0.8rem;
+  border: 1px solid #262e29;
+  border-radius: 0.55rem;
+  background: #0b0e0c;
+  padding: 0.85rem 1rem;
+  font-family:
+    "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: #dbe3dd;
 }
 
 .markdown-answer blockquote {
-  border-left: 2px solid #63846a;
-  padding-left: 0.8rem;
-  color: #a6b0a4;
+  border-left: 2px solid #4d7b5c;
+  padding-left: 0.85rem;
+  color: #a5b1a8;
+}
+
+.markdown-answer hr {
+  border: 0;
+  border-top: 1px solid #242b26;
+  margin: 1rem 0;
+}
+
+.markdown-answer table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  border: 1px solid #252d28;
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.markdown-answer th,
+.markdown-answer td {
+  border: 1px solid #242b26;
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.markdown-answer th {
+  background: #171c19;
+  color: #dfe7e1;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
